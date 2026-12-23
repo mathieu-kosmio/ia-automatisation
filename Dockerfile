@@ -10,6 +10,9 @@
 #   BREVO_LIST_ID   (optionnel, 17 par défaut)
 #   SITE_URL        (optionnel, https://ia-automatisation.kosm.io par défaut)
 #   NOTIFY_EMAIL    (optionnel, mathieu@kosm.io par défaut)
+#   NEWSLETTER_BREVO_API_KEY  (secret, compte Brevo de la newsletter)
+#   NEWSLETTER_LIST_ID      (liste Brevo de L'Hebdo PerfIA)
+#   NEWSLETTER_TEMPLATE_ID  (modèle Brevo du mail de confirmation)
 
 # Version épinglée : un tag flottant (node:22-alpine) reste figé sur la
 # version présente dans le cache de build. 24.22.1 corrige les CVE de la

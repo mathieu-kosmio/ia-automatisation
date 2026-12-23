@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Inscription confirmée · L'Hebdo PerfIA</title>
+<meta name="description" content="Votre inscription à L'Hebdo PerfIA est confirmée." />
+<meta name="robots" content="noindex" />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="Inscription confirmée · L'Hebdo PerfIA" />
+<meta property="og:description" content="Votre inscription à L'Hebdo PerfIA est confirmée." />
+<meta property="og:url" content="https://ia-automatisation.kosm.io/newsletter-confirmee.html" />
+<meta property="og:locale" content="fr_FR" />
+<link rel="canonical" href="https://ia-automatisation.kosm.io/newsletter-confirmee.html" />
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@600;700&display=swap">
+<link rel="stylesheet" href="design-system/tokens.css" />
+<style>
+  html { scroll-padding-top: 88px; }
+  .wrap { max-width: var(--container-xl); margin-inline:auto; padding-inline: var(--gutter-mobile); }
+  @media (min-width:768px){ .wrap{ padding-inline: var(--gutter-tablet);} }
+  @media (min-width:1024px){ .wrap{ padding-inline: var(--gutter-desktop);} }
+
+  /* ===== Header (identique au site) ===== */
+  header.site {
+    position: sticky; top:0; z-index:50;
+    background: rgba(255,255,255,0.88);
+    backdrop-filter: saturate(180%) blur(12px);
+    border-bottom: 1px solid rgba(201,191,177,0.4);
+  }
+  header.site .wrap { display:flex; align-items:center; justify-content:space-between; height:72px; gap:var(--space-4); }
+  .brand { display:flex; align-items:center; gap:var(--space-3); text-decoration:none;}
+  .brand-logo { height:32px; width:auto; display:block; }
+  .brand-name { font-family:var(--font-display); font-weight:700; font-size:.95rem; color:var(--ink-900); letter-spacing:var(--tracking-tight); }
+  .brand-name strong { font-weight:800; color:var(--color-accent-hover); }
+
+  /* ===== Sections communes ===== */
+  main section { padding-block: clamp(4rem, 8vw, 7rem); }
+  .section-head { max-width: 56rem; margin-bottom: var(--space-7); }
+  .section-head h2 { font-size: var(--text-h1); margin-top: var(--space-4); margin-bottom: var(--space-4); }
+  .section-head .t-lead { margin:0; }
+  .bg-alt { background: var(--color-bg-alt); }
+  .reveal { opacity:0; transform: translateY(20px); transition: opacity .8s var(--ease-out), transform .8s var(--ease-out); }
+  .reveal.in { opacity:1; transform:none; }
+  @media (prefers-reduced-motion: reduce){ .reveal { opacity:1; transform:none; } }
+
+  /* ===== S1 · Hero ===== */
+  .hero {
+    background: radial-gradient(1100px 560px at 85% -10%, rgba(0,177,148,0.18), transparent 60%),
+                radial-gradient(900px 500px at 0% 110%, rgba(186,135,72,0.18), transparent 60%),
+                var(--ink-900);
+    color: var(--white);
+  }
+  main section.hero { padding-block: clamp(4rem, 9vw, 8rem); }
+  .hero .eyebrow { color: var(--xf-green-500); }
+  .hero h1 {
+    color: var(--white); font-size: var(--text-display-2); line-height: 1.02;
+    max-width: 17ch; margin: var(--space-5) 0 var(--space-5);
+  }
+  .hero h1 em { font-style: italic; color: var(--xf-green-500); }
+  .hero .lead { font-size: var(--text-lead); line-height: var(--lh-base); color: rgba(255,255,255,0.78); max-width: 52ch; margin: 0 0 var(--space-7); }
+  .hero .ctas { display:flex; flex-wrap:wrap; gap: var(--space-4); }
+  .hero .btn--secondary { color: var(--white); border-color: rgba(255,255,255,.6); }
+  .hero .btn--secondary:hover { background: var(--white); color: var(--ink-900); }
+
+  /* ===== Footer (identique à choix-ia.html) ===== */
+  footer.site { background: var(--ink-900); color: rgba(255,255,255,.65); padding-block: var(--space-7); font-size:.85rem; border-top:1px solid rgba(255,255,255,.08); }
+  footer.site .wrap { display:flex; flex-direction:column; gap: var(--space-4); align-items:center; text-align:center; }
+  footer.site a { color: rgba(255,255,255,.8); }
+  .footer-brands { display:flex; align-items:center; gap: var(--space-4); }
+  .footer-brands img { height:26px; width:auto; }
+  .footer-brands .x { color: rgba(255,255,255,.35); }
+
+  .nl-hero .wrap { display:grid; gap:var(--space-7); align-items:center; }
+  @media (min-width:1024px){ .nl-hero .wrap { grid-template-columns: 1.1fr .9fr; } }
+  main section.hero.nl-hero { padding-block: clamp(3rem, 6vw, 6rem); }
+  .hero.nl-hero h1 { font-size: clamp(2.4rem, 5vw, 4rem); line-height:1.05; }
+  .hero.nl-hero .lead { margin-bottom:0; }
+  .nl-form { background:var(--white); color:var(--ink-900); border-radius:var(--radius-lg); padding:clamp(1.5rem,3vw,2.25rem); display:grid; gap:var(--space-4); }
+  .nl-form h2 { font-size:1.5rem; margin:0; }
+  .nl-form label { display:grid; gap:6px; font-size:.95rem; font-weight:600; }
+  .nl-form input, .nl-form select { width:100%; box-sizing:border-box; height:48px; padding:0 .8rem; border:1px solid #8A969C; border-radius:var(--radius-sm); font:inherit; font-weight:400; color:var(--ink-900); background:#fff; }
+  .nl-form input:focus-visible, .nl-form select:focus-visible { outline:none; border-color:#00755F; box-shadow:var(--shadow-focus); }
+  .nl-form .btn { justify-content:center; background:#00755F; }
+  .nl-form .btn:hover { background:#005E4C; }
+  .nl-form .legal { font-size:.85rem; line-height:1.5; color:var(--grey-600); margin:0; }
+  .nl-form .legal a, .nl-list a { color:#00755F; }
+  .nl-form .status { margin:0; font-size:.95rem; min-height:1.4em; }
+  .nl-form .status.ko { color:#9C3F1F; } .nl-form .status.ok { color:#00755F; font-weight:600; }
+  .nl-trap { position:absolute; left:-9999px; }
+  .nl-cols { display:grid; gap:var(--space-6) var(--space-7); }
+  @media (min-width:768px){ .nl-cols { grid-template-columns:1fr 1fr; } }
+  .nl-cols h3 { font-size:1.35rem; margin:0 0 var(--space-2); }
+  .nl-cols p { margin:0; color:var(--ink-700); }
+  .nl-list { list-style:none; padding:0; margin:0; border-top:1px solid var(--grey-300); }
+  .nl-list li { padding:var(--space-4) 0; border-bottom:1px solid var(--grey-300); display:grid; gap:4px; }
+  .nl-list a { font-weight:600; font-size:1.1rem; }
+  .nl-list span { color:var(--grey-600); font-size:.95rem; }
+  .nl-done { max-width:44rem; }
+</style>
+<link rel="stylesheet" href="assets/site-nav.css?v=1" />
+<script src="assets/site-nav.js?v=1" defer></script>
+</head>
+<body>
+
+<header class="site">
+  <div class="wrap">
+    <a href="index.html" class="brand">
+      <img src="assets/logo-white.svg" alt="PerfIA" class="brand-logo">
+      <span class="brand-name">Perf<strong>IA</strong></span>
+    </a>
+    <nav class="primary" id="nav-primary" aria-label="Principal">
+      <a href="index.html#methode">Méthode</a>
+      <a href="index.html#terrain">Terrain</a>
+      <a href="index.html#etudes">Résultats</a>
+      <a href="index.html#offre">Offre &amp; tarifs</a>
+      <div class="nav-dd">
+        <button type="button" class="nav-dd__btn is-current" aria-expanded="false" aria-controls="nav-outils">Outils<svg class="nav-dd__chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>
+        <div class="nav-dd__menu" id="nav-outils">
+          <a href="https://mooc-ia.kosm.io/charte/?utm_source=perfia&amp;utm_medium=nav" target="_blank" rel="noopener"><span class="nav-dd__title">Charte IA <span class="nav-dd__ext" aria-hidden="true">↗</span></span><span class="nav-dd__desc">La charte IA de votre entreprise en 5 minutes</span></a>
+          <a href="choix-ia.html"><span class="nav-dd__title">Quel outil IA&nbsp;?</span><span class="nav-dd__desc">Trouver l'abonnement adapté à vos usages</span></a>
+          <a href="souverainete.html"><span class="nav-dd__title">Souveraineté</span><span class="nav-dd__desc">Vos outils IA sur un serveur à votre nom</span></a>
+          <a href="https://processotheque.kosmio.dev/" target="_blank" rel="noopener"><span class="nav-dd__title">Processothèque <span class="nav-dd__ext" aria-hidden="true">↗</span></span><span class="nav-dd__desc">Le référentiel des processus métier de la filière bois</span></a>
+          <a href="https://mooc-ia.kosm.io/" target="_blank" rel="noopener"><span class="nav-dd__title">IAcadémie <span class="nav-dd__ext" aria-hidden="true">↗</span></span><span class="nav-dd__desc">Le MOOC pour performer avec l'IA</span></a>
+          <a href="newsletter.html" class="nav-dd__cur" aria-current="page"><span class="nav-dd__title">L'Hebdo PerfIA</span><span class="nav-dd__desc">La newsletter IA des PME, vue depuis la filière bois</span></a>
+        </div>
+      </div>
+      <a href="index.html#faq">FAQ</a>
+      <a href="index.html#contact">Contact</a>
+      <a class="btn btn--primary nav-cta" href="https://cal.com/kosmio/ia-automatisation" target="_blank" rel="noopener">Réserver un échange →</a>
+    </nav>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="nav-primary" aria-label="Ouvrir le menu">
+      <svg class="nav-toggle__open" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      <svg class="nav-toggle__close" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+    <a class="btn btn--primary btn--sm header-cta" href="https://cal.com/kosmio/ia-automatisation" target="_blank" rel="noopener">Réserver un échange →</a>
+  </div>
+</header>
+
+<main>
+<section id="haut">
+  <div class="wrap"><div class="nl-done">
+    <span class="eyebrow">L'Hebdo PerfIA</span>
+    <h1 style="font-size:var(--text-h1); margin:var(--space-4) 0;">Votre inscription est confirmée</h1>
+    <p class="t-lead">Le prochain numéro arrivera dans votre boîte mail. En attendant, vous pouvez lire un numéro déjà paru ou repérer vos cas d'usage prioritaires.</p>
+    <p style="display:flex; flex-wrap:wrap; gap:var(--space-4);"><a class="btn btn--primary" href="https://perfia-eval.kosm.io/" target="_blank" rel="noopener">Faire mon diagnostic</a><a class="btn btn--secondary" href="newsletter.html#numeros">Lire un numéro</a></p>
+  </div></div>
+</section>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <div class="footer-brands">
+      <img src="assets/Logos-Kosmio-Xylofutur/logo-kosmio-blanc.svg" alt="Kosmio">
+      <span class="x">✕</span>
+      <img src="assets/Logos-Kosmio-Xylofutur/logo-xylofutur-blanc-web.png" alt="Xylofutur">
+    </div>
+    <div>© 2026 Kosmio × Xylofutur · Parcours IA Filière Bois</div>
+    <div><a href="index.html">Retour au site</a> · <a href="mailto:mathieu@kosm.io?subject=Mentions%20légales">Mentions légales</a> · <a href="mailto:mathieu@kosm.io?subject=Confidentialité">Confidentialité</a></div>
+  </div>
+</footer>
+</body>
+</html>

@@ -12,6 +12,9 @@
      SITE_URL        optionnel, https://ia-automatisation.kosm.io par défaut
      NOTIFY_EMAIL    optionnel, mathieu@kosm.io par défaut
      PORT            optionnel, 80 par défaut
+     NEWSLETTER_BREVO_API_KEY  clé du compte Brevo de la newsletter (distinct de celui des formulaires)
+     NEWSLETTER_LIST_ID      liste Brevo de L'Hebdo PerfIA
+     NEWSLETTER_TEMPLATE_ID  modèle Brevo du mail de confirmation (double opt-in)
    ===================================================================== */
 
 const http = require('http');
@@ -24,6 +27,9 @@ const BREVO_API_KEY = process.env.BREVO_API_KEY || '';
 const BREVO_LIST_ID = Number(process.env.BREVO_LIST_ID || 17);
 const SITE_URL = (process.env.SITE_URL || 'https://ia-automatisation.kosm.io').replace(/\/$/, '');
 const NOTIFY_EMAIL = process.env.NOTIFY_EMAIL || 'mathieu@kosm.io';
+const NEWSLETTER_BREVO_API_KEY = process.env.NEWSLETTER_BREVO_API_KEY || '';
+const NEWSLETTER_LIST_ID = Number(process.env.NEWSLETTER_LIST_ID || 0);
+const NEWSLETTER_TEMPLATE_ID = Number(process.env.NEWSLETTER_TEMPLATE_ID || 0);
 const SENDER = { name: 'Mathieu Pesin - Kosmio', email: 'mathieu@kosm.io' };
 
 const MAX_BODY = 64 * 1024;
@@ -82,10 +88,10 @@ function rateLimited(ip) {
 }
 
 /* ---------- Brevo ---------- */
-async function brevo(pathname, method, payload) {
+async function brevo(pathname, method, payload, cle) {
   const r = await fetch('https://api.brevo.com/v3' + pathname, {
     method: method,
-    headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json', 'accept': 'application/json' },
+    headers: { 'api-key': cle || BREVO_API_KEY, 'Content-Type': 'application/json', 'accept': 'application/json' },
     body: payload ? JSON.stringify(payload) : undefined
   });
   const text = r.ok ? '' : await r.text().catch(function () { return ''; });
@@ -328,6 +334,70 @@ function json(res, code, obj) {
   res.end(b);
 }
 
+/* ---------- Newsletter ---------- */
+/* Inscription en double opt-in : Brevo envoie le mail de confirmation et
+   n'ajoute le contact à la liste qu'après son clic. */
+function handleNewsletter(req, res, ip) {
+  if (!NEWSLETTER_BREVO_API_KEY || !NEWSLETTER_LIST_ID || !NEWSLETTER_TEMPLATE_ID) {
+    log('newsletter non configuree');
+    return json(res, 503, { error: 'service indisponible' });
+  }
+  if (rateLimited(ip)) return json(res, 429, { error: 'trop de demandes' });
+
+  let raw = '';
+  let done = false;
+  req.on('data', function (c) {
+    if (done) return;
+    raw += c;
+    if (raw.length > MAX_BODY) { done = true; json(res, 413, { error: 'requete trop volumineuse' }); req.destroy(); }
+  });
+  req.on('end', async function () {
+    if (done) return;
+    done = true;
+    let body;
+    try { body = JSON.parse(raw || '{}'); } catch (e) { body = null; }
+    if (!body || typeof body !== 'object') return json(res, 400, { error: 'json invalide' });
+    if (body.site) return json(res, 200, { ok: true }); /* champ piège rempli par un robot */
+    const email = clean(body.email, 254);
+    if (!validEmail(email)) return json(res, 400, { error: 'email invalide' });
+    const attributes = {};
+    if (clean(body.prenom, 80)) attributes.PRENOM = clean(body.prenom, 80);
+    if (clean(body.metier, 80)) attributes.SECTEUR = clean(body.metier, 80);
+    try {
+      const r = await brevo('/contacts/doubleOptinConfirmation', 'POST', {
+        email: email, attributes: attributes, includeListIds: [NEWSLETTER_LIST_ID],
+        templateId: NEWSLETTER_TEMPLATE_ID, redirectionUrl: SITE_URL + '/newsletter-confirmee.html'
+      }, NEWSLETTER_BREVO_API_KEY);
+      if (!r.ok) { log('newsletter echec', r.status, r.text.slice(0, 200)); return json(res, 502, { error: 'envoi impossible' }); }
+      log('newsletter demande envoyee');
+      return json(res, 200, { ok: true });
+    } catch (err) {
+      log('erreur newsletter', err && err.message);
+      return json(res, 502, { error: 'envoi impossible' });
+    }
+  });
+}
+
+/* Numéros déjà envoyés, gardés une heure en mémoire. La liste sert aussi à d'autres
+   envois PerfIA : seules les campagnes nommées « L'Hebdo PerfIA… » sont publiées. */
+let editions = { le: 0, liste: [] };
+async function listeEditions(res) {
+  if (!NEWSLETTER_BREVO_API_KEY || !NEWSLETTER_LIST_ID) return json(res, 200, []);
+  if (Date.now() - editions.le > 60 * 60 * 1000) {
+    editions.le = Date.now();
+    try {
+      const r = await fetch('https://api.brevo.com/v3/emailCampaigns?type=classic&status=sent&limit=100&sort=desc&excludeHtmlContent=true',
+        { headers: { 'api-key': NEWSLETTER_BREVO_API_KEY, accept: 'application/json' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      editions.liste = (d.campaigns || []).filter(function (c) {
+        return /^L['’]Hebdo PerfIA/.test(c.name || '') && c.recipients && (c.recipients.lists || []).indexOf(NEWSLETTER_LIST_ID) !== -1 && /^https?:\/\//.test(c.shareLink || '');
+      }).slice(0, 30).map(function (c) { return { titre: c.subject, date: c.sentDate, url: c.shareLink }; });
+    } catch (err) { log('editions indisponibles', err && err.message); }
+  }
+  return json(res, 200, editions.liste);
+}
+
 /* ---------- Fichiers statiques ---------- */
 function serveStatic(req, res, pathname) {
   /* Un encodage invalide (/%zz) ou un octet nul (/%00) lèverait une exception
@@ -392,6 +462,11 @@ const server = http.createServer(function (req, res) {
     if (req.method === 'POST') return handleLead(req, res, ip);
     res.writeHead(405); return res.end('Method not allowed');
   }
+  if (pathname === '/api/newsletter') {
+    if (req.method === 'POST') return handleNewsletter(req, res, ip);
+    res.writeHead(405); return res.end('Method not allowed');
+  }
+  if (pathname === '/api/newsletter/editions' && req.method === 'GET') return listeEditions(res);
   if (pathname === '/api/health') {
     /* Sans parametre : reponse immediate, utilisee par le healthcheck Docker.
        Avec ?check=brevo : interroge Brevo pour savoir si la cle est acceptee.
