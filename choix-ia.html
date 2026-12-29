@@ -221,6 +221,7 @@
 </style>
 <link rel="stylesheet" href="assets/site-nav.css?v=1" />
 <script src="assets/site-nav.js?v=1" defer></script>
+<script src="assets/formulaire.js?v=1" defer></script>
 </head>
 <body>
 
@@ -393,6 +394,7 @@
           <span>Email professionnel *</span>
           <input name="email" type="email" required autocomplete="email">
         </label>
+        <div aria-hidden="true" style="position:absolute; left:-9999px;"><label>Ne pas remplir<input name="site" type="text" tabindex="-1" autocomplete="off"></label></div>
         <button type="submit" class="btn btn--primary btn--sm" style="white-space:nowrap;">Recevoir ma synthèse →</button>
       </form>
       <p id="quiz-form-status" role="status" aria-live="polite" style="margin-top:var(--space-3); font-size:.88rem; min-height:1.3rem;"></p>
@@ -1141,6 +1143,7 @@
         firstname: firstname,
         email: email,
         company: company,
+        site: fd.get('site') || '',
         result: {
           topName: top.name,
           topTag: top.tag,
@@ -1158,11 +1161,7 @@
       };
 
       try {
-        var r = await fetch('/api/lead', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
+        var r = await PerfiaForm.envoyer('/api/lead', payload, form);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         form.reset();
         form.hidden = true;

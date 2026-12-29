@@ -2,9 +2,12 @@
    Site Parcours IA Filière Bois — serveur statique + capture de leads
    Kosmio × Xylofutur
 
-   Sert les fichiers du site et expose un unique point d'entrée POST
-   /api/lead qui parle à Brevo côté serveur. La clé API reste dans la
-   variable d'environnement et n'est jamais envoyée au navigateur.
+   Sert les fichiers du site et expose POST /api/lead et POST
+   /api/newsletter, qui parlent à Brevo côté serveur. Les clés API restent
+   dans les variables d'environnement et ne sont jamais envoyées au navigateur.
+
+   Aucun appel à Brevo ne part avant les contrôles de lib/protection.js
+   (limite par IP, champ piège, preuve antirobot, déduplication, plafonds).
 
    Variables d'environnement :
      BREVO_API_KEY   obligatoire
@@ -15,6 +18,8 @@
      NEWSLETTER_BREVO_API_KEY  clé du compte Brevo de la newsletter (distinct de celui des formulaires)
      NEWSLETTER_LIST_ID      liste Brevo de L'Hebdo PerfIA
      NEWSLETTER_TEMPLATE_ID  modèle Brevo du mail de confirmation (double opt-in)
+     FORMULAIRES_SUSPENDUS   1 pour couper les formulaires sans redéployer (aucun appel Brevo)
+     Limites, secret, dossier d'état, Turnstile : voir lib/protection.js
    ===================================================================== */
 
 const http = require('http');
@@ -31,13 +36,13 @@ const NEWSLETTER_BREVO_API_KEY = process.env.NEWSLETTER_BREVO_API_KEY || '';
 const NEWSLETTER_LIST_ID = Number(process.env.NEWSLETTER_LIST_ID || 0);
 const NEWSLETTER_TEMPLATE_ID = Number(process.env.NEWSLETTER_TEMPLATE_ID || 0);
 const SENDER = { name: 'Mathieu Pesin - Kosmio', email: 'mathieu@kosm.io' };
+const BREVO_API_URL = (process.env.BREVO_API_URL || 'https://api.brevo.com/v3').replace(/\/$/, '');
+const SUSPENDU = /^(1|true|oui)$/i.test(process.env.FORMULAIRES_SUSPENDUS || '');
 
 const MAX_BODY = 64 * 1024;
-const RATE_MAX = 10;
-const RATE_WINDOW = 10 * 60 * 1000;
 
 /* ---------- Fichiers jamais servis ---------- */
-const DENY = [/^\/config\.js$/i, /^\/server\.js$/i, /^\/Dockerfile$/i, /(^|\/)\.git(\/|$)/i, /(^|\/)\./];
+const DENY = [/^\/config\.js$/i, /^\/server\.js$/i, /^\/Dockerfile$/i, /^\/(lib|tests)(\/|$)/i, /(^|\/)\.git(\/|$)/i, /(^|\/)\./];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -69,64 +74,56 @@ function esc(s) {
 function clean(s, max) {
   return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max || 200);
 }
-function validEmail(e) {
-  return typeof e === 'string' && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
-}
+const { validEmail, validPrenom, sansLien } = require('./lib/validation');
 function log() {
   console.log('[' + new Date().toISOString() + ']', Array.prototype.join.call(arguments, ' '));
 }
 
-/* ---------- Limitation de débit, en mémoire ---------- */
-const hits = new Map();
-function rateLimited(ip) {
-  const now = Date.now();
-  const rec = hits.get(ip);
-  if (!rec || now - rec.start > RATE_WINDOW) { hits.set(ip, { start: now, n: 1 }); return false; }
-  rec.n += 1;
-  if (hits.size > 5000) hits.clear();
-  return rec.n > RATE_MAX;
-}
+const garde = require('./lib/protection')({
+  log: log,
+  graine: BREVO_API_KEY + NEWSLETTER_BREVO_API_KEY
+});
 
 /* ---------- Brevo ---------- */
 async function brevo(pathname, method, payload, cle) {
-  const r = await fetch('https://api.brevo.com/v3' + pathname, {
+  const r = await fetch(BREVO_API_URL + pathname, {
     method: method,
     headers: { 'api-key': cle || BREVO_API_KEY, 'Content-Type': 'application/json', 'accept': 'application/json' },
-    body: payload ? JSON.stringify(payload) : undefined
+    body: payload ? JSON.stringify(payload) : undefined,
+    signal: AbortSignal.timeout(15000)
   });
   const text = r.ok ? '' : await r.text().catch(function () { return ''; });
   return { ok: r.ok || r.status === 204, status: r.status, text: text };
 }
 
-async function upsertContact(email, attributes) {
+/* Création seule, jamais de mise à jour : l'adresse saisie dans le formulaire
+   n'est pas vérifiée, elle ne doit donc modifier ni les attributs ni les
+   abonnements d'un contact déjà présent dans Brevo.
+   Renvoie 'cree', 'existant' (laissé intact) ou null en cas d'échec. */
+function dejaPresent(r) {
+  return r.status === 400 && /duplicate_parameter|already/i.test(r.text);
+}
+async function creerContact(email, attributes) {
   let r = await brevo('/contacts', 'POST', {
-    email: email, attributes: attributes, listIds: [BREVO_LIST_ID], updateEnabled: true
+    email: email, attributes: attributes, listIds: [BREVO_LIST_ID], updateEnabled: false
   });
-  if (r.ok) return true;
+  if (r.ok) return 'cree';
+  if (dejaPresent(r)) return 'existant';
 
   /* Attribut personnalisé inexistant côté Brevo : on retente au strict nécessaire */
-  if (r.status === 400 && /attribute/i.test(r.text) && !/already exist/i.test(r.text)) {
+  if (r.status === 400 && /attribute/i.test(r.text)) {
     log('Brevo attributs refusés, repli sur FIRSTNAME/SOURCE :', r.text.slice(0, 200));
     r = await brevo('/contacts', 'POST', {
       email: email,
       attributes: { FIRSTNAME: attributes.FIRSTNAME, SOURCE: attributes.SOURCE },
-      listIds: [BREVO_LIST_ID], updateEnabled: true
+      listIds: [BREVO_LIST_ID], updateEnabled: false
     });
-    if (r.ok) return true;
-  }
-
-  if (r.status === 400 && /already exist/i.test(r.text)) {
-    const u = await brevo('/contacts/' + encodeURIComponent(email), 'PUT', {
-      attributes: { FIRSTNAME: attributes.FIRSTNAME, SOURCE: attributes.SOURCE },
-      listIds: [BREVO_LIST_ID]
-    });
-    if (u.ok) return true;
-    log('Brevo PUT échec', u.status, u.text.slice(0, 200));
-    return false;
+    if (r.ok) return 'cree';
+    if (dejaPresent(r)) return 'existant';
   }
 
   log('Brevo contact échec', r.status, r.text.slice(0, 200));
-  return false;
+  return null;
 }
 
 /* Un sujet et un nom d'affichage ne sont pas du HTML : on retire simplement
@@ -206,7 +203,7 @@ function recoHtml(firstname, res) {
   );
 }
 
-function notifyHtml(kind, firstname, email, company, res) {
+function notifyHtml(kind, firstname, email, company, res, contact) {
   let rows = '';
   if (res && Array.isArray(res.answers)) {
     rows = res.answers.map(function (a) {
@@ -219,6 +216,9 @@ function notifyHtml(kind, firstname, email, company, res) {
   return '<div style="font-family:Arial,sans-serif;font-size:14px;color:#1F2D3D;">' +
     '<p><strong>' + esc(firstname) + '</strong> (' + esc(email) + ')' + (company ? ' · ' + esc(company) : '') + '</p>' +
     '<p>Origine : ' + esc(kind) + '</p>' +
+    (contact === 'existant' ? '<p style="color:#B85C38;">Contact déjà présent dans Brevo : ni ses attributs ni ses listes ' +
+      'n\'ont été modifiés, l\'adresse saisie n\'étant pas vérifiée.</p>' : '') +
+    (contact ? '' : '<p style="color:#B85C38;">Le contact n\'a pas pu être créé dans Brevo.</p>') +
     (res ? '<p>Recommandation : <strong>' + esc(res.topName) + '</strong><br>' +
       'Autres options : ' + esc(res.altNames) + '<br>' +
       'Gain estimé : ' + esc(res.gainAbo) + ' h/mois avec abonnement, ' + esc(res.gainAuto) + ' h/mois automatisé.</p>' +
@@ -227,153 +227,264 @@ function notifyHtml(kind, firstname, email, company, res) {
     '</div>';
 }
 
-/* ---------- Point d'entrée capture ---------- */
-async function handleLead(req, res, ip) {
-  if (!BREVO_API_KEY) {
-    log('BREVO_API_KEY absente');
-    return json(res, 503, { error: 'service indisponible' });
+/* ---------- Contrôles communs aux formulaires ---------- */
+function json(res, code, obj) {
+  const b = JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(b),
+    'Cache-Control': 'no-store'
+  });
+  res.end(b);
+}
+
+/* Un navigateur joint toujours Origin à un POST : son absence, ou un autre
+   site, signale un envoi qui ne vient pas de nos pages. */
+function origineAcceptee(req) {
+  let h;
+  try { h = new URL(String(req.headers.origin || '')).host; } catch (e) { return false; }
+  return h === req.headers.host || h === new URL(SITE_URL).host;
+}
+
+/* Lit le corps JSON d'un formulaire après les contrôles qui ne demandent pas
+   de le lire. Répond lui-même en cas de refus ; sinon appelle suite(body). */
+function recevoir(req, res, ip, suite) {
+  garde.compter('recues');
+  if (SUSPENDU) { garde.compter('suspendues'); return json(res, 503, { error: 'service suspendu' }); }
+  if (garde.ipLimitee(ip)) { garde.compter('ip'); return json(res, 429, { error: 'trop de demandes' }); }
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '') || !origineAcceptee(req)) {
+    garde.compter('invalides');
+    return json(res, 403, { error: 'requete refusee' });
   }
-  if (rateLimited(ip)) return json(res, 429, { error: 'trop de demandes' });
 
   let raw = '';
   let done = false;
+  req.setEncoding('utf8');
   req.on('data', function (c) {
     if (done) return;
     raw += c;
     if (raw.length > MAX_BODY) {
       done = true;
+      garde.compter('invalides');
       json(res, 413, { error: 'requete trop volumineuse' });
       req.destroy();
     }
   });
-
-  req.on('end', async function () {
+  req.on('end', function () {
     if (done) return;
     done = true;
-
     let body;
-    try { body = JSON.parse(raw || '{}'); } catch (e) { return json(res, 400, { error: 'json invalide' }); }
+    try { body = JSON.parse(raw || '{}'); } catch (e) { body = null; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      garde.compter('invalides');
+      return json(res, 400, { error: 'json invalide' });
+    }
+    /* Champ piège, invisible pour une personne : un robot qui le remplit
+       reçoit une réponse de succès et rien ne part. */
+    if (body.site !== undefined && body.site !== '') {
+      garde.compter('piege');
+      return json(res, 200, { ok: true });
+    }
+    Promise.resolve(suite(body)).catch(function (err) {
+      log('erreur formulaire', err && err.message);
+      if (!res.headersSent) json(res, 502, { error: 'envoi impossible' });
+    });
+  });
+}
 
+/* Preuve antirobot, puis déduplication et plafonds. Renvoie la réservation
+   à traiter, ou null si la réponse est déjà partie. */
+async function admettre(res, ip, type, email, body) {
+  const preuve = await garde.verifierPreuve(body, ip);
+  if (preuve !== 'ok') {
+    garde.compter('preuve');
+    json(res, 403, { error: 'preuve', motif: preuve });
+    return null;
+  }
+  const r = garde.reserver(type, email);
+  if (r.etat === 'doublon') { garde.compter('dedupliquees'); json(res, 200, { ok: true }); return null; }
+  if (r.etat === 'epuise') { garde.compter('dedupliquees'); json(res, 502, { error: 'envoi impossible' }); return null; }
+  if (r.etat === 'volume') {
+    garde.compter('volume');
+    log('plafond atteint (' + r.plafond + ') pour', type, ': aucun appel Brevo');
+    json(res, 429, { error: 'volume' });
+    if (BREVO_API_KEY && garde.alerteDue()) {
+      sendMail(NOTIFY_EMAIL, 'Mathieu Pesin', 'Formulaires PerfIA : plafond atteint, envois coupés',
+        '<div style="font-family:Arial,sans-serif;font-size:14px;color:#1F2D3D;">' +
+        '<p>Le plafond « ' + esc(r.plafond) + ' » du formulaire « ' + esc(type) + ' » est atteint sur ' + esc(SITE_URL) +
+        '. Les demandes supplémentaires sont refusées sans appel à Brevo jusqu\'à ce que le volume retombe.</p>' +
+        '<p>Compteurs du jour : ' + esc(garde.resume()) + '</p>' +
+        '<p>Un volume inhabituel de demandes acceptées signale un abus qui franchit les contrôles : ' +
+        'voir les journaux du service et lib/protection.js.</p></div>',
+        ['formulaires', 'alerte']).catch(function () {});
+    }
+    return null;
+  }
+  garde.compter(r.etat === 'reprise' ? 'reprises' : 'acceptees');
+  return r;
+}
+
+/* ---------- Point d'entrée capture ---------- */
+function handleLead(req, res, ip) {
+  if (!BREVO_API_KEY) {
+    log('BREVO_API_KEY absente');
+    return json(res, 503, { error: 'service indisponible' });
+  }
+  recevoir(req, res, ip, async function (body) {
     const firstname = clean(body.firstname, 80);
-    const email = clean(body.email, 254);
-    const company = clean(body.company, 120);
-    const kind = body.kind === 'choix-ia' ? 'choix-ia' : 'etude';
+    const email = clean(body.email, 254).toLowerCase();
+    const company = clean(body.company, 120).replace(/[<>]/g, '');
+    const kind = body.kind;
 
-    if (!firstname || !validEmail(email)) return json(res, 400, { error: 'prenom ou email invalide' });
+    if ((kind !== 'etude' && kind !== 'choix-ia') || typeof body.firstname !== 'string' || typeof body.email !== 'string' ||
+        (body.company !== undefined && typeof body.company !== 'string') ||
+        !validPrenom(firstname) || !validEmail(email)) {
+      garde.compter('invalides');
+      return json(res, 400, { error: 'prenom ou email invalide' });
+    }
 
-    /* Données de résultat, nettoyées et bornées */
+    /* Données de résultat, nettoyées et bornées. Tout ce qui part dans le
+       mail au visiteur est refusé s'il contient une balise ou une adresse web. */
     let result = null;
-    if (kind === 'choix-ia' && body.result && typeof body.result === 'object') {
+    if (kind === 'choix-ia') {
       const r = body.result;
+      const texte = function (v) { return v === undefined || typeof v === 'string' || typeof v === 'number'; };
+      if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.topName !== 'string' ||
+          !texte(r.topTag) || !texte(r.topBudget) || !texte(r.altNames) ||
+          (r.reasons !== undefined && !Array.isArray(r.reasons)) || (r.answers !== undefined && !Array.isArray(r.answers))) {
+        garde.compter('invalides');
+        return json(res, 400, { error: 'resultat invalide' });
+      }
       result = {
         topName: clean(r.topName, 80),
         topTag: clean(r.topTag, 160),
         topBudget: clean(r.topBudget, 300),
         altNames: clean(r.altNames, 160),
-        gainAbo: String(Math.max(0, Math.min(9999, Number(r.gainAbo) || 0))),
-        gainAuto: String(Math.max(0, Math.min(9999, Number(r.gainAuto) || 0))),
-        reasons: Array.isArray(r.reasons) ? r.reasons.slice(0, 5).map(function (t) { return clean(t, 400); }) : [],
-        answers: Array.isArray(r.answers) ? r.answers.slice(0, 20).map(function (a) {
-          return { q: clean(a && a.q, 200), a: clean(a && a.a, 300) };
-        }) : []
+        gainAbo: String(Math.max(0, Math.min(9999, Math.round(Number(r.gainAbo)) || 0))),
+        gainAuto: String(Math.max(0, Math.min(9999, Math.round(Number(r.gainAuto)) || 0))),
+        reasons: (r.reasons || []).slice(0, 5).map(function (t) { return clean(typeof t === 'string' ? t : '', 400); }),
+        answers: (r.answers || []).slice(0, 20).map(function (a) {
+          return { q: clean(a && typeof a.q === 'string' ? a.q : '', 200), a: clean(a && typeof a.a === 'string' ? a.a : '', 300) };
+        })
       };
-      if (!result.topName) result = null;
+      const diffuses = [result.topName, result.topTag, result.topBudget, result.altNames].concat(result.reasons);
+      if (!result.topName || !diffuses.every(sansLien)) {
+        garde.compter('invalides');
+        return json(res, 400, { error: 'resultat invalide' });
+      }
     }
 
+    const demande = await admettre(res, ip, kind, email, body);
+    if (!demande) return;
+    const etapes = demande.etapes;
+
     try {
-      const attrs = {
-        FIRSTNAME: firstname,
-        SOURCE: kind === 'choix-ia' ? 'outil-choix-ia' : 'site-public-lead-magnet'
-      };
-      if (company) attrs.COMPANY = company;
-      if (result) {
-        attrs.RECO = result.topName;
-        attrs.UTM = ('reco=' + result.topName + '; gain=' + result.gainAbo + 'h').slice(0, 250);
+      /* Chaque étape réussie est enregistrée : un nouvel essai après un échec
+         ne refait que ce qui manque, sans doublon de notification ni de mail. */
+      if (!etapes.contact) {
+        const attrs = {
+          FIRSTNAME: firstname,
+          SOURCE: kind === 'choix-ia' ? 'outil-choix-ia' : 'site-public-lead-magnet'
+        };
+        if (company) attrs.COMPANY = company;
+        if (result) {
+          attrs.RECO = result.topName;
+          attrs.UTM = ('reco=' + result.topName + '; gain=' + result.gainAbo + 'h').slice(0, 250);
+        }
+        const c = await creerContact(email, attrs);
+        if (c) { etapes.contact = c; garde.enregistrer(); }
       }
 
-      const stored = await upsertContact(email, attrs);
-
-      /* La notification interne part en premier : même si l'envoi au prospect
-         échoue, le lead ne doit jamais être perdu. */
-      let notified, sent;
-      if (kind === 'choix-ia' && result) {
-        notified = await sendMail(NOTIFY_EMAIL, 'Mathieu Pesin',
-          'Nouveau diagnostic IA · ' + (company || firstname) + ' · ' + result.topName,
-          notifyHtml('outil choix IA', firstname, email, company, result),
-          ['outil-choix-ia', 'notification'], { email: email, name: firstname });
-        sent = await sendMail(email, firstname, 'Votre recommandation : ' + result.topName,
-          recoHtml(firstname, result), ['outil-choix-ia', 'lead-magnet']);
-      } else {
-        notified = await sendMail(NOTIFY_EMAIL, 'Mathieu Pesin',
-          'Nouvelle demande d\'étude · ' + (company || firstname),
-          notifyHtml('étude PDF', firstname, email, company, null),
-          ['etude-01', 'notification'], { email: email, name: firstname });
-        sent = await sendMail(email, firstname, firstname + ', votre étude IA et filière bois est prête',
-          etudeHtml(firstname), ['etude-01', 'lead-magnet']);
+      /* La notification interne part avant le mail au prospect : même si
+         celui-ci échoue, le lead ne doit jamais être perdu. */
+      if (!etapes.notif) {
+        const ok = result
+          ? await sendMail(NOTIFY_EMAIL, 'Mathieu Pesin',
+            'Nouveau diagnostic IA · ' + (company || firstname) + ' · ' + result.topName,
+            notifyHtml('outil choix IA', firstname, email, company, result, etapes.contact),
+            ['outil-choix-ia', 'notification'], { email: email, name: firstname })
+          : await sendMail(NOTIFY_EMAIL, 'Mathieu Pesin',
+            'Nouvelle demande d\'étude · ' + (company || firstname),
+            notifyHtml('étude PDF', firstname, email, company, null, etapes.contact),
+            ['etude-01', 'notification'], { email: email, name: firstname });
+        if (ok) { etapes.notif = true; garde.enregistrer(); }
       }
 
-      log('lead', kind, email,
-        'contact=' + (stored ? 'ok' : 'echec'),
-        'notif=' + (notified ? 'ok' : 'echec'),
-        'envoi=' + (sent ? 'ok' : 'echec'));
+      if (!etapes.mail) {
+        const ok = result
+          ? await sendMail(email, firstname, 'Votre recommandation : ' + result.topName,
+            recoHtml(firstname, result), ['outil-choix-ia', 'lead-magnet'])
+          : await sendMail(email, firstname, firstname + ', votre étude IA et filière bois est prête',
+            etudeHtml(firstname), ['etude-01', 'lead-magnet']);
+        if (ok) { etapes.mail = true; garde.compter('envoyees'); }
+      }
+      if (etapes.contact && etapes.notif && etapes.mail) etapes.fini = true;
+
+      log('lead', kind, 'id=' + demande.id,
+        'contact=' + (etapes.contact || 'echec'),
+        'notif=' + (etapes.notif ? 'ok' : 'echec'),
+        'envoi=' + (etapes.mail ? 'ok' : 'echec'));
 
       /* Ce qui est promis au visiteur, c'est de recevoir le document.
          Si l'envoi a échoué, on le dit plutôt que d'afficher un faux succès. */
-      if (!sent) return json(res, 502, { error: 'envoi impossible' });
+      if (!etapes.mail) { garde.compter('echecs'); return json(res, 502, { error: 'envoi impossible' }); }
       return json(res, 200, { ok: true });
     } catch (err) {
-      log('erreur lead', err && err.message);
+      garde.compter('echecs');
+      log('erreur lead', 'id=' + demande.id, err && err.message);
       return json(res, 502, { error: 'envoi impossible' });
+    } finally {
+      garde.liberer(demande);
     }
   });
 }
 
-function json(res, code, obj) {
-  const b = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(b) });
-  res.end(b);
-}
-
 /* ---------- Newsletter ---------- */
 /* Inscription en double opt-in : Brevo envoie le mail de confirmation et
-   n'ajoute le contact à la liste qu'après son clic. */
+   n'ajoute le contact à la liste qu'après son clic. Ce mail part lui aussi
+   vers une adresse non vérifiée : il passe par les mêmes contrôles. */
 function handleNewsletter(req, res, ip) {
   if (!NEWSLETTER_BREVO_API_KEY || !NEWSLETTER_LIST_ID || !NEWSLETTER_TEMPLATE_ID) {
     log('newsletter non configuree');
     return json(res, 503, { error: 'service indisponible' });
   }
-  if (rateLimited(ip)) return json(res, 429, { error: 'trop de demandes' });
-
-  let raw = '';
-  let done = false;
-  req.on('data', function (c) {
-    if (done) return;
-    raw += c;
-    if (raw.length > MAX_BODY) { done = true; json(res, 413, { error: 'requete trop volumineuse' }); req.destroy(); }
-  });
-  req.on('end', async function () {
-    if (done) return;
-    done = true;
-    let body;
-    try { body = JSON.parse(raw || '{}'); } catch (e) { body = null; }
-    if (!body || typeof body !== 'object') return json(res, 400, { error: 'json invalide' });
-    if (body.site) return json(res, 200, { ok: true }); /* champ piège rempli par un robot */
-    const email = clean(body.email, 254);
-    if (!validEmail(email)) return json(res, 400, { error: 'email invalide' });
+  recevoir(req, res, ip, async function (body) {
+    const email = clean(body.email, 254).toLowerCase();
+    const prenom = clean(body.prenom, 80);
+    const metier = clean(body.metier, 80);
+    if (typeof body.email !== 'string' || !validEmail(email) ||
+        (body.prenom !== undefined && typeof body.prenom !== 'string') || (prenom && !validPrenom(prenom)) ||
+        (body.metier !== undefined && typeof body.metier !== 'string') || !sansLien(metier)) {
+      garde.compter('invalides');
+      return json(res, 400, { error: 'email invalide' });
+    }
     const attributes = {};
-    if (clean(body.prenom, 80)) attributes.PRENOM = clean(body.prenom, 80);
-    if (clean(body.metier, 80)) attributes.SECTEUR = clean(body.metier, 80);
+    if (prenom) attributes.PRENOM = prenom;
+    if (metier) attributes.SECTEUR = metier;
+
+    const demande = await admettre(res, ip, 'newsletter', email, body);
+    if (!demande) return;
     try {
       const r = await brevo('/contacts/doubleOptinConfirmation', 'POST', {
         email: email, attributes: attributes, includeListIds: [NEWSLETTER_LIST_ID],
         templateId: NEWSLETTER_TEMPLATE_ID, redirectionUrl: SITE_URL + '/newsletter-confirmee.html'
       }, NEWSLETTER_BREVO_API_KEY);
-      if (!r.ok) { log('newsletter echec', r.status, r.text.slice(0, 200)); return json(res, 502, { error: 'envoi impossible' }); }
-      log('newsletter demande envoyee');
+      if (!r.ok) {
+        garde.compter('echecs');
+        log('newsletter echec', 'id=' + demande.id, r.status, r.text.slice(0, 200));
+        return json(res, 502, { error: 'envoi impossible' });
+      }
+      demande.etapes.mail = true;
+      demande.etapes.fini = true;
+      garde.compter('envoyees');
+      log('newsletter demande envoyee', 'id=' + demande.id);
       return json(res, 200, { ok: true });
     } catch (err) {
-      log('erreur newsletter', err && err.message);
+      garde.compter('echecs');
+      log('erreur newsletter', 'id=' + demande.id, err && err.message);
       return json(res, 502, { error: 'envoi impossible' });
+    } finally {
+      garde.liberer(demande);
     }
   });
 }
@@ -450,14 +561,21 @@ function serveStatic(req, res, pathname) {
 }
 
 /* ---------- Serveur ---------- */
+let sante = { le: 0, verdict: null };
 const server = http.createServer(function (req, res) {
   const url = new URL(req.url, 'http://localhost');
   const pathname = url.pathname;
-  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'inconnu';
+  const ip = garde.ipClient(req);
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
+  if (pathname === '/api/challenge') {
+    /* Jeton à joindre à l'envoi d'un formulaire, demandé par assets/formulaire.js. */
+    if (req.method !== 'GET') { res.writeHead(405); return res.end('Method not allowed'); }
+    if (garde.defiLimite(ip)) return json(res, 429, { error: 'trop de demandes' });
+    return json(res, 200, garde.defi());
+  }
   if (pathname === '/api/lead') {
     if (req.method === 'POST') return handleLead(req, res, ip);
     res.writeHead(405); return res.end('Method not allowed');
@@ -475,16 +593,20 @@ const server = http.createServer(function (req, res) {
       return json(res, 200, { ok: true, brevo: Boolean(BREVO_API_KEY) });
     }
     if (!BREVO_API_KEY) return json(res, 200, { ok: true, cle: 'absente' });
+    /* Le verdict est gardé une minute : cette adresse publique ne doit pas
+       permettre de multiplier les appels à Brevo. */
+    if (sante.verdict && Date.now() - sante.le < 60 * 1000) return json(res, 200, sante.verdict);
     return brevo('/account', 'GET', null).then(function (r) {
       let detail = '';
       try { detail = JSON.parse(r.text || '{}').message || ''; } catch (e) { detail = ''; }
-      json(res, 200, {
+      sante = { le: Date.now(), verdict: {
         ok: true,
-        cle: 'presente (' + BREVO_API_KEY.length + ' caracteres)',
+        cle: 'presente',
         brevoStatus: r.status,
         brevoAccepte: r.ok,
         brevoMessage: detail.slice(0, 200)
-      });
+      } };
+      json(res, 200, sante.verdict);
     }).catch(function (e) {
       json(res, 200, { ok: true, cle: 'presente', erreurReseau: String(e && e.message).slice(0, 200) });
     });
@@ -495,5 +617,12 @@ const server = http.createServer(function (req, res) {
 });
 
 server.listen(PORT, function () {
-  log('site en ecoute sur le port ' + PORT + ', Brevo ' + (BREVO_API_KEY ? 'configure' : 'NON CONFIGURE'));
+  log('site en ecoute sur le port ' + PORT + ', Brevo ' + (BREVO_API_KEY ? 'configure' : 'NON CONFIGURE') +
+    (SUSPENDU ? ', FORMULAIRES SUSPENDUS' : '') +
+    ', antirobot ' + (garde.conf.turnstileSecret ? 'jeton + Turnstile' : 'jeton'));
+});
+
+/* À l'arrêt du conteneur, les compteurs en attente sont écrits. */
+['SIGTERM', 'SIGINT'].forEach(function (sig) {
+  process.on(sig, function () { garde.vider(); process.exit(0); });
 });

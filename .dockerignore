@@ -14,3 +14,6 @@ design-system/DESIGN_SYSTEM.md
 
 # Ancienne fonction serverless, remplacée par POST /api/lead dans server.js
 api/
+
+# Tests du serveur, lancés en local : node --test tests/formulaires.test.js
+tests/

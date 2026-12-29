@@ -101,6 +101,7 @@
 </style>
 <link rel="stylesheet" href="assets/site-nav.css?v=1" />
 <script src="assets/site-nav.js?v=1" defer></script>
+<script src="assets/formulaire.js?v=1" defer></script>
 </head>
 <body>
 
@@ -203,7 +204,7 @@
     if (!form.elements.email.checkValidity()) { dire('Vérifiez votre adresse email.'); form.elements.email.focus(); return; }
     btn.disabled = true; btn.textContent = 'Inscription\u2026'; dire('', true);
     try {
-      var r = await fetch('/api/newsletter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) });
+      var r = await PerfiaForm.envoyer('/api/newsletter', d, form);
       if (r.ok) { dire('Presque fini : cliquez sur le lien dans le mail que nous venons de vous envoyer.', true); form.reset(); }
       else if (r.status === 429) dire('Trop d\u2019essais. Réessayez dans dix minutes.');
       else if (r.status === 400) dire('Vérifiez votre adresse email.');
